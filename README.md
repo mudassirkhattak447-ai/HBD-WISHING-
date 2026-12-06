@@ -1,4 +1,3 @@
-# HBD-WISHING-
 # Birthday Note Studio
 
 A Streamlit app that helps you write a personal, heartfelt birthday message for your girlfriend, using the Gemini Flash API. The message is based only on the details you provide; nothing is invented.
@@ -47,13 +46,13 @@ birthday-note-studio/
 | Secret | Purpose | Default |
 |---|---|---|
 | `GEMINI_API_KEY` | Your Gemini API key (required) | none |
-| `GEMINI_MODEL` | Pin a specific model, e.g. `gemini-2.5-flash` | `gemini-flash-latest` |
+| `GEMINI_MODEL` | Pin a specific model, e.g. `gemini-2.5-flash` (optional; the app auto-falls back if it is not found) | auto |
 
 ## Troubleshooting
 
 - **"The Gemini API key is missing"**: add `GEMINI_API_KEY` to `.streamlit/secrets.toml` (local) or Settings → Secrets (cloud), then restart.
 - **"Gemini didn't accept the API key"**: check for typos or extra spaces, and that the key is enabled for the Gemini API.
-- **"Model wasn't found"**: remove `GEMINI_MODEL` from secrets to use the default.
+- **"No Gemini Flash model was available"**: the app already tries several Flash models automatically. Make sure your key comes from Google AI Studio and the Gemini API is enabled for it.
 - **Quota or busy errors**: wait a minute and try again.
 - **Copy button doesn't work on a phone**: some mobile browsers restrict clipboard access; press and hold the message text to copy it instead.
 
