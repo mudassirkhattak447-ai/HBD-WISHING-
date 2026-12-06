@@ -27,7 +27,9 @@ st.set_page_config(
     layout="centered",
 )
 
-DEFAULT_MODEL = "gemini-flash-latest"  # always points to the newest Flash model
+# Tried in order if GEMINI_MODEL isn't set (or isn't available). If all of these
+# are missing for your key, the app asks Gemini which Flash models you can use.
+MODEL_FALLBACKS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"]
 
 TONES = ["Romantic", "Cute", "Funny", "Heartfelt"]
 TONE_GUIDE = {
@@ -290,10 +292,11 @@ def friendly_error(exc: Exception) -> str:
             "Gemini didn't accept the API key. Check that GEMINI_API_KEY in your Streamlit "
             "secrets is correct and has access to the Gemini API."
         )
-    if code == 404 or "not found" in text and "model" in text:
+    if code == 404 or ("not found" in text and "model" in text):
         return (
-            "The Gemini model name wasn't found. Remove GEMINI_MODEL from your secrets to use "
-            "the default, or set it to a model that is available to your key."
+            "No Gemini Flash model was available for your API key. Make sure the key was created "
+            "in Google AI Studio and the Gemini API is enabled for it. You can also set "
+            "GEMINI_MODEL in your secrets to a model your key can use."
         )
     if code == 429 or "quota" in text or "rate" in text and "limit" in text:
         return "Gemini is getting too many requests or your quota is used up. Wait a minute, then try again."
@@ -356,6 +359,35 @@ def clean_output(text: str) -> str:
     return text.strip().strip('"\u201c\u201d').strip()
 
 
+def call_model(client, model: str, contents: str, config):
+    """Call Gemini once, with a single quick retry for temporary server errors."""
+    try:
+        return client.models.generate_content(model=model, contents=contents, config=config)
+    except Exception as exc:  # noqa: BLE001
+        if getattr(exc, "code", None) in (500, 502, 503, 504):
+            time.sleep(1.5)
+            return client.models.generate_content(model=model, contents=contents, config=config)
+        raise
+
+
+def discover_flash_models(client) -> list[str]:
+    """Ask Gemini which text-capable Flash models this API key can use."""
+    skip = ("image", "tts", "live", "audio", "embedding", "native", "robotics", "computer")
+    found: list[str] = []
+    try:
+        for m in client.models.list():
+            name = (getattr(m, "name", "") or "").replace("models/", "")
+            actions = getattr(m, "supported_actions", None) or []
+            if "flash" in name and "generateContent" in actions and not any(w in name for w in skip):
+                found.append(name)
+    except Exception:  # noqa: BLE001
+        return []
+    # Prefer stable over preview/experimental, full over lite, then newest-looking names.
+    found.sort(reverse=True)
+    found.sort(key=lambda n: (("preview" in n or "exp" in n), "lite" in n))
+    return found
+
+
 def generate_message(inputs: dict, previous: str | None = None) -> str:
     if genai is None:
         raise GenerationError(
@@ -368,26 +400,42 @@ def generate_message(inputs: dict, previous: str | None = None) -> str:
             "(see the setup steps above)."
         )
 
-    model = get_secret("GEMINI_MODEL", DEFAULT_MODEL)
     system, user = build_prompts(inputs, previous)
     config = types.GenerateContentConfig(
         system_instruction=system,
         temperature=1.0 if previous else 0.9,
     )
+    client = get_client(api_key)
+
+    # Order: model that already worked this session, your GEMINI_MODEL, then defaults.
+    candidates: list[str] = []
+    for name in (st.session_state.get("working_model"), get_secret("GEMINI_MODEL"), *MODEL_FALLBACKS):
+        if name and name not in candidates:
+            candidates.append(name)
 
     response = None
     last_exc: Exception | None = None
-    for attempt in range(2):  # one quick retry for temporary server hiccups
+    tried: set[str] = set()
+    discovered = False
+
+    while candidates:
+        model = candidates.pop(0)
+        if model in tried:
+            continue
+        tried.add(model)
         try:
-            response = get_client(api_key).models.generate_content(
-                model=model, contents=user, config=config
-            )
+            response = call_model(client, model, user, config)
             last_exc = None
+            st.session_state["working_model"] = model
             break
         except Exception as exc:  # noqa: BLE001 - mapped to a friendly message below
             last_exc = exc
-            if getattr(exc, "code", None) in (500, 502, 503, 504) and attempt == 0:
-                time.sleep(1.5)
+            if getattr(exc, "code", None) == 404:
+                # Model name not available for this key: try the next one, and as a
+                # last resort ask Gemini which Flash models this key can use.
+                if not candidates and not discovered:
+                    discovered = True
+                    candidates.extend(discover_flash_models(client))
                 continue
             break
 
